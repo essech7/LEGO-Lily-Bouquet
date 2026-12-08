@@ -1,0 +1,851 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>LEGO-style Lily Bouquet</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0e0e16; }
+  canvas { display: block; }
+
+  #hud {
+    position: fixed; top: 14px; left: 16px; z-index: 10;
+    font: 13px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: #e9e9f2; text-shadow: 0 1px 4px rgba(0,0,0,.85);
+    user-select: none; pointer-events: none;
+    background: rgba(20,20,32,.45);
+    border: 1px solid rgba(255,255,255,.09);
+    border-radius: 12px;
+    padding: 12px 16px 12px 14px;
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    max-width: 320px;
+  }
+  #hud h1 {
+    margin: 0 0 8px; font-size: 13px; font-weight: 700;
+    letter-spacing: .09em; text-transform: uppercase; color: #fff;
+  }
+  #hud .line { display: flex; justify-content: space-between; gap: 14px; margin: 3px 0; }
+  #hud .muted { color: #9c9cb8; }
+  #hud kbd {
+    display: inline-block; min-width: 16px; text-align: center;
+    padding: 1px 6px; border-radius: 5px;
+    background: rgba(255,255,255,.10);
+    border: 1px solid rgba(255,255,255,.17);
+    border-bottom-width: 2px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
+    color: #fff;
+  }
+  #hud .sep { height: 1px; background: rgba(255,255,255,.10); margin: 9px 0; }
+
+  #loading {
+    position: fixed; inset: 0; z-index: 20; display: none;
+    align-items: center; justify-content: center;
+    background: rgba(10,10,18,.7);
+    font: 700 14px/1 ui-sans-serif, system-ui, sans-serif;
+    letter-spacing: .12em; text-transform: uppercase; color: #fff;
+  }
+  #loading .box {
+    padding: 18px 30px; border-radius: 14px;
+    border: 1px solid rgba(255,255,255,.16);
+    background: rgba(32,32,52,.92);
+    box-shadow: 0 20px 60px rgba(0,0,0,.6);
+  }
+</style>
+</head>
+<body>
+
+<div id="hud">
+  <h1>LEGO Lily Bouquet</h1>
+  <div class="line"><span class="muted">Variety</span><span id="hud-variety">Mix</span></div>
+  <div class="line"><span class="muted">Cubes</span><span id="hud-cubes">—</span></div>
+  <div class="line"><span class="muted">Spin</span><span id="hud-spin">Running</span></div>
+  <div class="sep"></div>
+  <div class="line"><span><kbd>Drag</kbd> <kbd>Scroll</kbd></span><span class="muted">Orbit / zoom</span></div>
+  <div class="line"><span><kbd>Space</kbd></span><span class="muted">Pause spin</span></div>
+  <div class="line"><span><kbd>R</kbd></span><span class="muted">New random bouquet</span></div>
+  <div class="line"><span><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><kbd>4</kbd></span><span class="muted">Stargazer / White / Pink / Mix</span></div>
+  <div class="line"><span><kbd>S</kbd></span><span class="muted">Save screenshot</span></div>
+</div>
+
+<div id="loading"><div class="box">Building bouquet…</div></div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+/* ============================================================================
+   0.  Utilities
+   ========================================================================== */
+const TAU = Math.PI * 2;
+const UP  = new THREE.Vector3(0, 1, 0);
+
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+let rand = mulberry32(20240501);
+const rr = (a, b) => a + (b - a) * rand();
+
+/* ============================================================================
+   1.  Renderer / scene / camera / lights
+   ========================================================================== */
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;      // soft shadows
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.06;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x12121c);
+
+const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 0.1, 400);
+camera.position.set(17, 15.5, 24);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 8.5, 0);
+controls.enableDamping = true;
+controls.dampingFactor = 0.07;
+controls.minDistance = 10;
+controls.maxDistance = 75;
+controls.maxPolarAngle = Math.PI * 0.495;
+controls.update();
+
+/* --- lights ---------------------------------------------------------------- */
+scene.add(new THREE.HemisphereLight(0xc4d8ff, 0x2a2233, 1.15));
+
+const keyLight = new THREE.DirectionalLight(0xfff1dd, 2.7);
+keyLight.position.set(16, 24, 13);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(2048, 2048);
+keyLight.shadow.camera.near = 1;
+keyLight.shadow.camera.far = 90;
+keyLight.shadow.camera.left   = -20;
+keyLight.shadow.camera.right  =  20;
+keyLight.shadow.camera.top    =  24;
+keyLight.shadow.camera.bottom = -12;
+keyLight.shadow.bias = -0.0004;
+keyLight.shadow.normalBias = 0.02;
+scene.add(keyLight);
+
+const fillLight = new THREE.DirectionalLight(0x9ec4ff, 0.85);
+fillLight.position.set(-14, 11, -16);
+scene.add(fillLight);
+
+const rimLight = new THREE.DirectionalLight(0xffd6f0, 1.0);
+rimLight.position.set(2, 7, -22);
+scene.add(rimLight);
+
+/* --- ground ---------------------------------------------------------------- */
+const ground = new THREE.Mesh(
+  new THREE.CircleGeometry(46, 96),
+  new THREE.MeshStandardMaterial({ color: 0x1b1b29, roughness: 0.95, metalness: 0.05 })
+);
+ground.rotation.x = -Math.PI / 2;
+ground.position.y = -0.02;
+ground.receiveShadow = true;
+scene.add(ground);
+
+/* ============================================================================
+   2.  Palettes
+   ========================================================================== */
+const C = (h) => new THREE.Color(h);
+
+const PALETTES = {
+  stargazer: {
+    key: 'stargazer', name: 'Stargazer',
+    outerBase: C(0xfff2f7), outerTip: C(0xff2f7a), outerMid: C(0xc2105a),
+    innerBase: C(0xffffff), innerTip: C(0xffc9de), innerMid: C(0xff6ea5),
+    filament: C(0xfff7e6), anther: C(0xff7b00),
+    pistil: C(0xa8d96b), sepal: C(0x2e7a33),
+    stem: C(0x2f7f37), leaf: C(0x3f9c48), filler: C(0xfff6cf)
+  },
+  white: {
+    key: 'white', name: 'White',
+    outerBase: C(0xfdfbf0), outerTip: C(0xffffff), outerMid: C(0xdfe7b4),
+    innerBase: C(0xffffff), innerTip: C(0xfbfdf2), innerMid: C(0xe9f0c9),
+    filament: C(0xfffbe8), anther: C(0xf0c400),
+    pistil: C(0xb8dd7e), sepal: C(0x357f39),
+    stem: C(0x2f7f37), leaf: C(0x46a24e), filler: C(0xfffbe0)
+  },
+  pink: {
+    key: 'pink', name: 'Pink',
+    outerBase: C(0xfff0f6), outerTip: C(0xff8fbe), outerMid: C(0xe45c96),
+    innerBase: C(0xfff8fb), innerTip: C(0xffd3e6), innerMid: C(0xff9dc4),
+    filament: C(0xfff3ee), anther: C(0xffa41a),
+    pistil: C(0xa8d96b), sepal: C(0x2e7a33),
+    stem: C(0x2f7f37), leaf: C(0x3f9c48), filler: C(0xfff3f8)
+  }
+};
+const VARIETY_LIST = [PALETTES.stargazer, PALETTES.white, PALETTES.pink];
+
+/* ============================================================================
+   3.  Instanced cube data + low-level emitters
+   ========================================================================== */
+let PX = [], CO = [], SC = [], RO = [];      // positions, colours, scales, rotations
+
+const _c1  = new THREE.Color();
+const _v3  = new THREE.Vector3();
+const _t1  = new THREE.Vector3();
+const _b1  = new THREE.Vector3();
+const _b2  = new THREE.Vector3();
+const _tan = new THREE.Vector3();
+const _n1  = new THREE.Vector3();
+const _n2  = new THREE.Vector3();
+
+/* head-space transform (set by buildLily / buildBud) */
+const HQ = new THREE.Quaternion();
+const HO = new THREE.Vector3();
+let   HS = 1;
+
+function resetBuffers() { PX = []; CO = []; SC = []; RO = []; }
+
+function pushCube(x, y, z, r, g, b, s, rx, ry, rz) {
+  PX.push(x, y, z);
+  CO.push(r, g, b);
+  SC.push(s);
+  RO.push(rx, ry, rz);
+}
+
+/* add a cube expressed in the current flower-head local space */
+function addHead(lx, ly, lz, col, s, jitter = 0.15) {
+  _t1.set(lx, ly, lz).multiplyScalar(HS).applyQuaternion(HQ).add(HO);
+  pushCube(
+    _t1.x, _t1.y, _t1.z,
+    col.r, col.g, col.b,
+    s * HS,
+    (rand() - 0.5) * jitter,
+    (rand() - 0.5) * jitter,
+    (rand() - 0.5) * jitter
+  );
+}
+
+/* add a cube in world space */
+function addWorld(x, y, z, col, s, jitter = 0.2) {
+  pushCube(
+    x, y, z,
+    col.r, col.g, col.b,
+    s,
+    (rand() - 0.5) * jitter,
+    (rand() - 0.5) * jitter,
+    (rand() - 0.5) * jitter
+  );
+}
+
+/* cubic bezier evaluation */
+function bezier(p0, p1, p2, p3, t, out) {
+  const u = 1 - t;
+  const a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
+  out.set(
+    a * p0.x + b * p1.x + c * p2.x + d * p3.x,
+    a * p0.y + b * p1.y + c * p2.y + d * p3.y,
+    a * p0.z + b * p1.z + c * p2.z + d * p3.z
+  );
+  return out;
+}
+
+/* ============================================================================
+   4.  Builders
+   ========================================================================== */
+
+/* ---- 4a. curved voxel stem ------------------------------------------------- */
+function buildStem(p0, p1, p2, p3, col, thick) {
+  const approx = p0.distanceTo(p1) + p1.distanceTo(p2) + p2.distanceTo(p3);
+  const segs = Math.max(28, Math.min(190, Math.round(approx * 8.5)));
+  const ring = 6;
+  const cubeS = thick * 2.1;
+
+  for (let i = 0; i < segs; i++) {
+    const t = i / (segs - 1);
+    bezier(p0, p1, p2, p3, t, _b1);
+    bezier(p0, p1, p2, p3, Math.min(1, t + 0.01), _b2);
+
+    _tan.subVectors(_b2, _b1);
+    if (_tan.lengthSq() < 1e-8) _tan.set(0, 1, 0); else _tan.normalize();
+
+    _v3.set(0, 1, 0);
+    if (Math.abs(_tan.dot(_v3)) > 0.92) _v3.set(1, 0, 0);
+    _n1.crossVectors(_tan, _v3).normalize();
+    _n2.crossVectors(_tan, _n1).normalize();
+
+    for (let j = 0; j < ring; j++) {
+      const ang = (j / ring) * TAU + t * 1.8;
+      const ca = Math.cos(ang), sa = Math.sin(ang);
+      const x = _b1.x + (_n1.x * ca + _n2.x * sa) * thick;
+      const y = _b1.y + (_n1.y * ca + _n2.y * sa) * thick;
+      const z = _b1.z + (_n1.z * ca + _n2.z * sa) * thick;
+      addWorld(x, y, z, col, cubeS, 0.28);
+    }
+  }
+}
+
+/* ---- 4b. drooping voxel leaf ---------------------------------------------- */
+function buildLeaf(origin, outDir, length, width, col, startAngle, endAngle) {
+  const f = outDir.clone().setY(0);
+  if (f.lengthSq() < 1e-6) f.set(1, 0, 0);
+  f.normalize();
+  const r = new THREE.Vector3().crossVectors(f, UP).normalize();
+
+  const uSteps = 36, vSteps = 15;
+  const step = length / uSteps;
+
+  let px = 0, py = 0;
+  for (let i = 0; i <= uSteps; i++) {
+    const u = i / uSteps;
+
+    if (i > 0) {
+      const midU = (i - 0.5) / uSteps;
+      const ang = startAngle + (endAngle - startAngle) * midU;
+      px += Math.cos(ang) * step;
+      py += Math.sin(ang) * step;
+    }
+
+    const w = width * Math.pow(Math.sin(Math.PI * Math.pow(u, 0.9)), 0.7);
+
+    for (let j = 0; j < vSteps; j++) {
+      const v = (j / (vSteps - 1)) * 2 - 1;
+      const off = v * w;
+      const cup = -Math.abs(v) * w * 0.4;    // slight V-fold across the blade
+
+      const X = origin.x + f.x * px + r.x * off;
+      const Y = origin.y + py + cup * 0.55;
+      const Z = origin.z + f.z * px + r.z * off;
+
+      _c1.copy(col).multiplyScalar(0.86 + rand() * 0.28);
+      addWorld(X, Y, Z, _c1, 0.135, 0.32);
+    }
+  }
+}
+
+/* ---- 4c. one voxel petal (in flower-head local space) --------------------- */
+function addPetal(cfg) {
+  const {
+    angleY, phi0, phi1, length, width, cup, baseY,
+    uSteps, vSteps, base, tip, mid, cubeS
+  } = cfg;
+
+  const ca = Math.cos(angleY), sa = Math.sin(angleY);
+  const step = length / uSteps;
+
+  let sy = 0, sz = 0;
+
+  for (let i = 0; i <= uSteps; i++) {
+    const u = i / uSteps;
+
+    if (i > 0) {
+      const midU = (i - 0.5) / uSteps;
+      const phi = phi0 + (phi1 - phi0) * Math.pow(midU, 1.25);
+      sy += Math.cos(phi) * step;
+      sz += Math.sin(phi) * step;
+    }
+
+    const wProfile = Math.pow(Math.sin(Math.PI * Math.pow(u, 0.85)), 0.7);
+    const w = width * wProfile;
+
+    for (let j = 0; j < vSteps; j++) {
+      const v = (j / (vSteps - 1)) * 2 - 1;
+      const off = v * w;
+      const cupZ = -cup * v * v * w;
+
+      const lx = off;
+      const ly = sy;
+      const lz = sz + cupZ;
+
+      const X = lx * ca - lz * sa;
+      const Z = lx * sa + lz * ca;
+
+      /* colour: base → tip gradient, plus a darker mid-rib stripe */
+      _c1.copy(base).lerp(tip, Math.pow(u, 0.7));
+      const mv = Math.abs(v);
+      if (mv < 0.30) _c1.lerp(mid, 0.62 * (1 - mv / 0.30));
+      _c1.multiplyScalar(0.93 + rand() * 0.14);
+
+      addHead(X, ly + baseY, Z, _c1, cubeS, 0.18);
+    }
+  }
+}
+
+/* ---- 4d. stamens + pistil (flower-head local space) ----------------------- */
+function addReproductiveParts(pal, scale) {
+  const nStamen = 9;
+  const filLen = 2.55;
+
+  for (let k = 0; k < nStamen; k++) {
+    const a = (k / nStamen) * TAU + rr(-0.16, 0.16);
+    const ca = Math.cos(a), sa = Math.sin(a);
+
+    const segs = 24;
+    for (let i = 0; i < segs; i++) {
+      const u = i / (segs - 1);
+      const r = 0.09 + 0.52 * u * u;
+      const y = 0.30 + u * filLen;
+      addHead(ca * r, y, sa * r, pal.filament, 0.085, 0.16);
+    }
+
+    const rTip = 0.09 + 0.52;
+    const yTip = 0.30 + filLen;
+    for (let q = 0; q < 8; q++) {
+      addHead(
+        ca * rTip + rr(-0.085, 0.085),
+        yTip + rr(-0.085, 0.085),
+        sa * rTip + rr(-0.085, 0.085),
+        pal.anther, 0.105, 0.45
+      );
+    }
+  }
+
+  /* pistil */
+  for (let i = 0; i < 14; i++) {
+    const u = i / 13;
+    addHead(0, 0.30 + u * 1.5, 0, pal.pistil, 0.085, 0.12);
+  }
+  for (let q = 0; q < 7; q++) {
+    const a = (q / 7) * TAU;
+    addHead(Math.cos(a) * 0.09, 1.85, Math.sin(a) * 0.09, pal.pistil, 0.10, 0.4);
+  }
+}
+
+/* ---- 4e. sepals ---------------------------------------------------------- */
+function addSepals(pal) {
+  for (let k = 0; k < 6; k++) {
+    const a = (k / 6) * TAU + 0.3;
+    const ca = Math.cos(a), sa = Math.sin(a);
+    for (let i = 0; i < 11; i++) {
+      const u = i / 10;
+      const r = 0.14 + u * 0.95;
+      const y = 0.18 - u * 0.62;
+      _c1.copy(pal.sepal).multiplyScalar(0.85 + rand() * 0.3);
+      addHead(ca * r, y, sa * r, _c1, 0.135, 0.22);
+    }
+  }
+}
+
+/* ---- 4f. a complete open lily head ---------------------------------------- */
+function buildLily(center, quat, scale, pal) {
+  HQ.copy(quat);
+  HO.copy(center);
+  HS = scale;
+
+  addSepals(pal);
+
+  /* outer whorl — big recurved tepals */
+  for (let k = 0; k < 6; k++) {
+    addPetal({
+      angleY: (k / 6) * TAU + 0.35 + rr(-0.12, 0.12),
+      phi0: 0.18 + rr(-0.06, 0.06),
+      phi1: 1.55 + rr(-0.28, 0.28),
+      length: 4.9 + rr(-0.35, 0.55),
+      width: 1.28 + rr(-0.12, 0.16),
+      cup: 0.55,
+      baseY: 0.35,
+      uSteps: 48, vSteps: 28,
+      base: pal.outerBase, tip: pal.outerTip, mid: pal.outerMid,
+      cubeS: 0.105
+    });
+  }
+
+  /* inner whorl — narrower, more upright */
+  for (let k = 0; k < 6; k++) {
+    addPetal({
+      angleY: (k / 6) * TAU + 0.35 + Math.PI / 6 + rr(-0.10, 0.10),
+      phi0: 0.10 + rr(-0.04, 0.04),
+      phi1: 0.98 + rr(-0.18, 0.18),
+      length: 3.55 + rr(-0.30, 0.30),
+      width: 0.98 + rr(-0.08, 0.10),
+      cup: 0.45,
+      baseY: 0.42,
+      uSteps: 34, vSteps: 20,
+      base: pal.innerBase, tip: pal.innerTip, mid: pal.innerMid,
+      cubeS: 0.09
+    });
+  }
+
+  addReproductiveParts(pal, scale);
+}
+
+/* ---- 4g. a closed bud ----------------------------------------------------- */
+function buildBud(center, quat, scale, pal) {
+  HQ.copy(quat);
+  HO.copy(center);
+  HS = scale;
+
+  addSepals(pal);
+
+  for (let k = 0; k < 6; k++) {
+    addPetal({
+      angleY: (k / 6) * TAU + 0.3,
+      phi0: 0.10,
+      phi1: 0.55 + rr(-0.08, 0.08),
+      length: 3.0 + rr(-0.2, 0.2),
+      width: 0.58,
+      cup: 0.35,
+      baseY: 0.30,
+      uSteps: 20, vSteps: 10,
+      base: pal.outerBase, tip: pal.outerTip, mid: pal.outerMid,
+      cubeS: 0.11
+    });
+  }
+}
+
+/* ---- 4h. filler sprig (baby's breath) ------------------------------------- */
+function buildFiller(base, tip, pal) {
+  const c1 = base.clone();
+  c1.y = base.y + (tip.y - base.y) * 0.42;
+  const c2 = base.clone().lerp(tip, 0.8);
+
+  const approx = base.distanceTo(c1) + c1.distanceTo(c2) + c2.distanceTo(tip);
+  const segs = Math.max(20, Math.round(approx * 5));
+
+  for (let i = 0; i < segs; i++) {
+    const t = i / (segs - 1);
+    bezier(base, c1, c2, tip, t, _b1);
+    addWorld(_b1.x, _b1.y, _b1.z, pal.stem, 0.085, 0.22);
+  }
+
+  const nBlossom = 7;
+  for (let k = 0; k < nBlossom; k++) {
+    const t = 0.45 + 0.55 * (k / (nBlossom - 1));
+    bezier(base, c1, c2, tip, t, _b1);
+
+    const R = 0.21;
+    for (let q = 0; q < 26; q++) {
+      const u = rand() * TAU;
+      const v = Math.acos(2 * rand() - 1);
+      const r2 = R * Math.cbrt(rand());
+      const x = _b1.x + Math.sin(v) * Math.cos(u) * r2;
+      const y = _b1.y + Math.cos(v) * r2;
+      const z = _b1.z + Math.sin(v) * Math.sin(u) * r2;
+      _c1.copy(pal.filler).multiplyScalar(0.9 + rand() * 0.22);
+      addWorld(x, y, z, _c1, 0.125, 0.55);
+    }
+  }
+}
+
+/* ============================================================================
+   5.  Assemble the bouquet
+   ========================================================================== */
+function pickPalette(mode) {
+  if (mode === 'mix') return VARIETY_LIST[(rand() * VARIETY_LIST.length) | 0];
+  return PALETTES[mode] || PALETTES.stargazer;
+}
+
+function buildBouquet(mode) {
+  resetBuffers();
+
+  const stemPal = PALETTES.stargazer;   // stems / leaves always green
+  const N_LILY  = 11;
+  const N_BUD   = 3;
+  const N_SPRIG = 22;
+
+  /* ---------- open lilies ---------------------------------------------- */
+  for (let i = 0; i < N_LILY; i++) {
+    const pal = pickPalette(mode);
+
+    const ang = (i / N_LILY) * TAU + rr(-0.30, 0.30);
+    const rad = 0.6 + Math.pow(rand(), 0.65) * 4.9;
+    const hgt = 14.8 - rad * 0.55 + rr(-0.9, 0.9);
+
+    const head = new THREE.Vector3(Math.cos(ang) * rad, hgt, Math.sin(ang) * rad);
+
+    const baseAng = ang + rr(-0.6, 0.6);
+    const baseRad = rr(0.15, 0.55);
+    const base = new THREE.Vector3(
+      Math.cos(baseAng) * baseRad,
+      rr(0, 0.16),
+      Math.sin(baseAng) * baseRad
+    );
+
+    const c1 = new THREE.Vector3(
+      base.x * 0.55,
+      base.y + (head.y - base.y) * 0.45,
+      base.z * 0.55
+    );
+    const c2 = new THREE.Vector3(
+      head.x * 0.55,
+      base.y + (head.y - base.y) * 0.87,
+      head.z * 0.55
+    );
+
+    buildStem(base, c1, c2, head, stemPal.stem, 0.112 + rr(-0.014, 0.022));
+
+    /* leaves along the stem */
+    const nLeaves = 2 + (rand() < 0.5 ? 1 : 0);
+    for (let k = 0; k < nLeaves; k++) {
+      const t = rr(0.20, 0.62);
+      bezier(base, c1, c2, head, t, _b1);
+
+      const dir = new THREE.Vector3(_b1.x, 0, _b1.z);
+      if (dir.lengthSq() < 1e-4) dir.set(rr(-1, 1), 0, rr(-1, 1));
+      dir.normalize().applyAxisAngle(UP, rr(-0.6, 0.6));
+
+      buildLeaf(
+        _b1.clone(), dir,
+        rr(2.4, 3.6), rr(0.85, 1.25),
+        stemPal.leaf,
+        rr(0.55, 0.95), rr(-0.85, -0.30)
+      );
+    }
+
+    /* head orientation: centre flowers upright, outer ones tilt outward */
+    const tilt = 0.15 + rad * 0.09;
+    const dirHead = new THREE.Vector3(head.x, 0, head.z).normalize().multiplyScalar(tilt);
+    dirHead.y = 1;
+    dirHead.normalize();
+
+    const q = new THREE.Quaternion().setFromUnitVectors(UP, dirHead);
+    buildLily(head, q, 0.86 + rr(0, 0.30), pal);
+  }
+
+  /* ---------- buds ------------------------------------------------------- */
+  for (let i = 0; i < N_BUD; i++) {
+    const ang = rr(0, TAU);
+    const rad = rr(2.2, 4.6);
+    const hgt = rr(8.6, 11.2);
+
+    const head = new THREE.Vector3(Math.cos(ang) * rad, hgt, Math.sin(ang) * rad);
+
+    const baseAng = ang + rr(-0.5, 0.5);
+    const base = new THREE.Vector3(Math.cos(baseAng) * 0.4, 0, Math.sin(baseAng) * 0.4);
+
+    const c1 = new THREE.Vector3(base.x, base.y + hgt * 0.45, base.z);
+    const c2 = new THREE.Vector3(head.x * 0.6, hgt * 0.86, head.z * 0.6);
+
+    buildStem(base, c1, c2, head, stemPal.stem, 0.10);
+
+    const dirHead = new THREE.Vector3(head.x * 0.45, 1, head.z * 0.45).normalize();
+    const q = new THREE.Quaternion().setFromUnitVectors(UP, dirHead);
+    buildBud(head, q, rr(0.80, 1.00), pickPalette(mode));
+  }
+
+  /* ---------- filler sprigs --------------------------------------------- */
+  for (let i = 0; i < N_SPRIG; i++) {
+    const ang = rr(0, TAU);
+    const rad = rr(1.6, 6.4);
+    const hgt = rr(7.6, 13.2);
+
+    const tip = new THREE.Vector3(Math.cos(ang) * rad, hgt, Math.sin(ang) * rad);
+    const base = new THREE.Vector3(
+      Math.cos(ang) * rr(0.2, 0.6), 0,
+      Math.sin(ang) * rr(0.2, 0.6)
+    );
+
+    buildFiller(base, tip, stemPal);
+  }
+
+  /* ---------- ribbon around the gathered stems --------------------------- */
+  const ribbonA = C(0xf2e8d5);
+  const ribbonB = C(0xc9a227);
+  for (let ring = 0; ring < 3; ring++) {
+    const y = 0.88 + ring * 0.30;
+    const R = 0.74 - ring * 0.03;
+    const n = 46;
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * TAU;
+      _c1.copy(ring === 1 ? ribbonB : ribbonA).multiplyScalar(0.9 + rand() * 0.2);
+      addWorld(
+        Math.cos(a) * R,
+        y + rr(-0.03, 0.03),
+        Math.sin(a) * R,
+        _c1, 0.155, 0.28
+      );
+    }
+  }
+}
+
+/* ============================================================================
+   6.  InstancedMesh construction / rebuild
+   ========================================================================== */
+const cubeGeo = new THREE.BoxGeometry(1, 1, 1);
+const cubeMat = new THREE.MeshStandardMaterial({ roughness: 0.52, metalness: 0.04 });
+
+const bouquetGroup = new THREE.Group();
+scene.add(bouquetGroup);
+
+let instMesh = null;
+
+const _dummy = new THREE.Object3D();
+const _col   = new THREE.Color();
+
+function rebuild(variety, seed) {
+  rand = mulberry32(seed);
+
+  buildBouquet(variety);
+
+  const count = PX.length / 3;
+
+  if (instMesh) {
+    bouquetGroup.remove(instMesh);
+    instMesh.dispose();
+    instMesh = null;
+  }
+
+  const mesh = new THREE.InstancedMesh(cubeGeo, cubeMat, count);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.frustumCulled = false;    // always in view — skip per-frame bounds work
+
+  for (let i = 0; i < count; i++) {
+    const i3 = i * 3;
+
+    _dummy.position.set(PX[i3], PX[i3 + 1], PX[i3 + 2]);
+
+    const s = SC[i];
+    _dummy.scale.set(s, s, s);
+
+    _dummy.rotation.set(RO[i3], RO[i3 + 1], RO[i3 + 2]);
+    _dummy.updateMatrix();
+
+    mesh.setMatrixAt(i, _dummy.matrix);
+
+    _col.setRGB(CO[i3], CO[i3 + 1], CO[i3 + 2]);
+    mesh.setColorAt(i, _col);
+  }
+
+  mesh.instanceMatrix.needsUpdate = true;
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+
+  bouquetGroup.add(mesh);
+  instMesh = mesh;
+
+  state.cubes = count;
+  updateHud();
+
+  console.log(`LEGO lily bouquet — ${count.toLocaleString()} cubes`);
+}
+
+/* ============================================================================
+   7.  State / HUD / controls
+   ========================================================================== */
+const state = {
+  variety: 'mix',
+  seed: 20240501,
+  paused: false,
+  cubes: 0,
+  spinning: true
+};
+
+const hudVariety = document.getElementById('hud-variety');
+const hudCubes   = document.getElementById('hud-cubes');
+const hudSpin    = document.getElementById('hud-spin');
+const loadingEl  = document.getElementById('loading');
+
+function varietyLabel(v) {
+  if (v === 'mix') return 'Mix';
+  return PALETTES[v] ? PALETTES[v].name : v;
+}
+
+function updateHud() {
+  hudVariety.textContent = varietyLabel(state.variety);
+  hudCubes.textContent = state.cubes.toLocaleString();
+  hudSpin.textContent = state.paused ? 'Paused' : 'Running';
+}
+
+/* rebuild with a short "Building…" overlay so the browser can paint first */
+function scheduleRebuild(variety, seed) {
+  state.variety = variety;
+  state.seed = seed;
+
+  loadingEl.style.display = 'flex';
+
+  requestAnimationFrame(() => {
+    setTimeout(() => {
+      rebuild(variety, seed);
+      loadingEl.style.display = 'none';
+    }, 16);
+  });
+}
+
+function newRandomBouquet() {
+  scheduleRebuild(state.variety, (Math.random() * 0xFFFFFFFF) >>> 0);
+}
+
+function saveScreenshot() {
+  // Render synchronously so the drawing buffer is valid for toDataURL().
+  renderer.render(scene, camera);
+
+  const url = renderer.domElement.toDataURL('image/png');
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `lego-lily-bouquet-${state.variety}-${Date.now()}.png`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+/* ---- keyboard ------------------------------------------------------------- */
+window.addEventListener('keydown', (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+  switch (e.code) {
+    case 'Space':
+      e.preventDefault();
+      state.paused = !state.paused;
+      updateHud();
+      break;
+
+    case 'KeyR':
+      e.preventDefault();
+      newRandomBouquet();
+      break;
+
+    case 'Digit1': case 'Numpad1':
+      scheduleRebuild('stargazer', state.seed); break;
+    case 'Digit2': case 'Numpad2':
+      scheduleRebuild('white', state.seed); break;
+    case 'Digit3': case 'Numpad3':
+      scheduleRebuild('pink', state.seed); break;
+    case 'Digit4': case 'Numpad4':
+      scheduleRebuild('mix', state.seed); break;
+
+    case 'KeyS':
+      e.preventDefault();
+      saveScreenshot();
+      break;
+  }
+});
+
+/* ============================================================================
+   8.  Animation loop
+   ========================================================================== */
+const clock = new THREE.Clock();
+
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.1);
+
+  if (!state.paused) bouquetGroup.rotation.y += dt * 0.28;
+
+  controls.update();
+  renderer.render(scene, camera);
+});
+
+/* ============================================================================
+   9.  Resize + boot
+   ========================================================================== */
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+scheduleRebuild('mix', state.seed);
+</script>
+</body>
+</html>
